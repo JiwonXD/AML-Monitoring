@@ -82,7 +82,7 @@ class BlockPolicy:
     hub_max_seed_share_percent: int = 20
     hub_window_us: int = 72 * HOUR_US
     context_pad_us: int = 24 * HOUR_US
-    # CONTEXT (user decision 2026-11-27): transactions of any core account within
+    # CONTEXT (team decision 2026-11-27): transactions of any core account within
     # [first core - pad, last core + pad] whose model score (p_laundering) is at least
     # context_score_min (the caller supplies them: build_block_graphs context_eligible),
     # at most context_max per block, highest score first.
