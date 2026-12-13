@@ -36,11 +36,7 @@ public class DashboardProjection {
         where c.tx_id=t.tx_id and j.status='COMPLETED' and ar.status='COMPLETED'
         offset 0
       ) s on true
-      left join lateral (
-        select s.type_class::bigint as type_class
-        where s.job_id is not null
-      ) w on true
-      where t.integration_status='ACTIVE'
+      where true
       """;
 
   private final JdbcTemplate jdbc;
@@ -198,10 +194,10 @@ public class DashboardProjection {
             + (all ? "" : " where business_date in (" + dates + ")"),
         args);
     jdbc.update(
-        "insert into ops.dashboard_model_counts select t.business_date,(s.detected_at at time zone 'Asia/Seoul')::date,s.p_laundering>=s.threshold_value,w.type_class,count(*) "
+        "insert into ops.dashboard_model_counts select t.business_date,(s.detected_at at time zone 'Asia/Seoul')::date,s.p_laundering>=s.threshold_value,count(*) "
             + SCORE_BASE
             + (all ? "" : " and t.business_date in (" + dates + ")")
-            + " group by 1,2,3,4",
+            + " group by 1,2,3",
         args);
     // 새 화면 지표도 같은 날짜 단위로 다시 만든다.
     for (String table :
@@ -225,26 +221,25 @@ public class DashboardProjection {
     var days =
         all
             ? jdbc.queryForList(
-                "select distinct business_date from ledger.transactions where integration_status='ACTIVE'",
-                java.sql.Date.class)
+                "select distinct business_date from ledger.transactions", java.sql.Date.class)
             : buckets.stream().map(java.sql.Date::valueOf).toList();
     for (var day : days)
       jdbc.update(
           """
           insert into ops.dashboard_first_seen
           with seen as (
-            select from_account_id as account_id from ledger.transactions where business_date=? and integration_status='ACTIVE'
-            union select to_account_id from ledger.transactions where business_date=? and integration_status='ACTIVE'
+            select from_account_id as account_id from ledger.transactions where business_date=?
+            union select to_account_id from ledger.transactions where business_date=?
           ), fresh as (
             select a.account_id,a.owner_id from seen join core.accounts a using(account_id)
-            where not exists(select 1 from ledger.transactions p where p.from_account_id=a.account_id and p.business_date<? and p.integration_status='ACTIVE')
-              and not exists(select 1 from ledger.transactions p where p.to_account_id=a.account_id and p.business_date<? and p.integration_status='ACTIVE')
+            where not exists(select 1 from ledger.transactions p where p.from_account_id=a.account_id and p.business_date<?)
+              and not exists(select 1 from ledger.transactions p where p.to_account_id=a.account_id and p.business_date<?)
           )
           select ?,(select count(*) from fresh),
             (select count(*) from (select distinct owner_id from fresh) o
              where not exists(select 1 from core.accounts k join ledger.transactions p
                on p.from_account_id=k.account_id or p.to_account_id=k.account_id
-               where k.owner_id=o.owner_id and p.business_date<? and p.integration_status='ACTIVE'))
+               where k.owner_id=o.owner_id and p.business_date<?))
           where exists(select 1 from seen)
           """,
           day,
@@ -256,9 +251,9 @@ public class DashboardProjection {
   }
 
   private static final String CASE_FIELDS =
-      "kind,assignee_id,status,created_at,assigned_at,closed_at,closed_by,first_review,linked,episode_status";
+      "kind,assignee_id,status,created_at,assigned_at,closed_at,closed_by,first_review,linked,episode_status,type_code";
   private static final String CASE_KEY =
-      "jsonb_build_array(kind,assignee_id,status,extract(epoch from created_at),extract(epoch from assigned_at),extract(epoch from closed_at),closed_by,extract(epoch from first_review),linked,episode_status)";
+      "jsonb_build_array(kind,assignee_id,status,extract(epoch from created_at),extract(epoch from assigned_at),extract(epoch from closed_at),closed_by,extract(epoch from first_review),linked,episode_status,type_code)";
 
   private void cases() {
     boolean all =
@@ -274,7 +269,8 @@ public class DashboardProjection {
         """
       create temporary table dashboard_next_cases on commit drop as
       select c.case_id,c.kind,c.alert_id,c.assignee_id,u.name as assignee,c.status,c.created_at,c.assigned_at,
-        c.closed_at,c.closed_by,r.first_review,(ea.alert_id is not null) as linked,ep.status as episode_status,c.risk_score as risk
+        c.closed_at,c.closed_by,r.first_review,(ea.alert_id is not null) as linked,ep.status as episode_status,c.risk_score as risk,
+        c.type_code
       from %s c join core.users u on u.user_id=c.assignee_id
       left join review.episode_alerts ea on ea.alert_id=c.alert_id and c.kind='ALERT'
       left join review.episodes ep on ep.episode_id=ea.episode_id
@@ -331,9 +327,7 @@ public class DashboardProjection {
         """
       insert into ops.dashboard_report_counts
       select b.business_date,count(*) from ingest.uploads b
-      left join ingest.report_versions v on v.upload_id=b.upload_id
-      where b.status<>'EXPIRED' and v.stage_status is distinct from 'SUPERSEDED'
-        and (b.status<>'COMPLETED' or v.stage_status is distinct from 'ACTIVE')
+      where b.status not in ('EXPIRED','COMPLETED')
       """
             + (all
                 ? ""

@@ -6,8 +6,8 @@ removed, so a run still bound to it cannot resume and needs a new run.
 """
 from common.worker_transport import ProtocolError
 from models.demo_random import model as demo_model, spec as demo_spec
-from models.multi_fraudgt_hgb import model as multi_fraudgt_hgb_model, spec as multi_fraudgt_hgb_spec
-from models.salt_r import model as salt_r_model, spec as salt_r_spec
+from models.multi_fraudgt18 import model as multi_fraudgt18_model, spec as multi_fraudgt18_spec
+from models.s14_alert_type import model as s14_alert_type_model, spec as s14_alert_type_spec
 
 
 class ModelPackage:
@@ -16,8 +16,8 @@ class ModelPackage:
 
 
 MODELS = (ModelPackage("demo_random", demo_spec, demo_model),
-          ModelPackage("multi_fraudgt_hgb", multi_fraudgt_hgb_spec, multi_fraudgt_hgb_model),
-          ModelPackage("salt_r", salt_r_spec, salt_r_model))
+          ModelPackage("multi_fraudgt18", multi_fraudgt18_spec, multi_fraudgt18_model),
+          ModelPackage("s14_alert_type", s14_alert_type_spec, s14_alert_type_model))
 
 
 def find(model_version, feature_version):

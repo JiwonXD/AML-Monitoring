@@ -109,8 +109,8 @@ public class AnalysisService {
   }
 
   /**
-   * A backfill day only integrates and freezes its transactions: they become history for later
-   * analyses but are never scored or grouped into Alerts.
+   * A backfill day only freezes its loaded transactions: they become history for later analyses but
+   * are never scored or grouped into Alerts.
    */
   public long registerDemo(LocalDate businessDay, LocalDate currentBusinessDay, boolean backfill) {
     if (businessDay == null
@@ -247,58 +247,69 @@ public class AnalysisService {
           if (!job.status().equals("FAILED"))
             throw conflict(
                 job.status().equals("COMPLETED") ? "JOB_ALREADY_COMPLETED" : "INVALID_TRANSITION");
-          if ("RUN_CANCELLED".equals(job.error())) {
-            jdbc.update(
-                "update analysis.cancel_outbox o set attempts=0,retry_at=null,error_code=null from analysis.model_requests m join analysis.runs r using(run_id) where o.request_id=m.request_id and o.execution_round=m.execution_round and r.job_id=? and o.acknowledged_at is null",
-                id);
-            return;
-          }
-          // A model the inference server ended as failed is sent again as a new round of the
-          // same request, reusing the prepared input. The old round is closed so it no longer
-          // counts as unconfirmed; the other model's state is left as it is.
-          jdbc.update(
-              """
-              insert into analysis.model_requests(request_id,execution_round,run_id,model_kind,status)
-              select request_id,execution_round+1,run_id,model_kind,'REGISTERED' from analysis.model_tasks
-              where run_id=(select current_run_id from analysis.jobs where job_id=?)
-                and phase='WAIT_REMOTE' and status='FAILED'
-              on conflict do nothing
-              """,
-              id);
-          jdbc.update(
-              """
-              update analysis.model_requests m set status='ALREADY_FINISHED' from analysis.model_tasks t
-              where t.run_id=(select current_run_id from analysis.jobs where job_id=?)
-                and t.phase='WAIT_REMOTE' and t.status='FAILED' and m.request_id=t.request_id
-                and m.execution_round=t.execution_round and m.status in ('REGISTERED','PUBLISHED')
-              """,
-              id);
-          jdbc.update(
-              """
-              update analysis.model_tasks set phase='PUBLISH',status='READY',execution_round=execution_round+1,
-                remote_revision=null,remote_snapshot=null,remote_deadline_at=null,next_poll_at=null,
-                last_event_id=null,consecutive_failures=0,error_code=null,action_required=false,
-                retry_at=null,finished_at=null,updated_at=now()
-              where run_id=(select current_run_id from analysis.jobs where job_id=?)
-                and phase='WAIT_REMOTE' and status='FAILED'
-              """,
-              id);
-          jdbc.update(
-              """
-              update analysis.model_tasks set status='READY',consecutive_failures=0,error_code=null,
-                action_required=false,retry_at=null,updated_at=now()
-              where run_id=(select current_run_id from analysis.jobs where job_id=?)
-                and phase in ('PREPARE','PUBLISH','COLLECT') and status='FAILED'
-              """,
-              id);
+          reopenFailedModels(jdbc, id, null);
           jdbc.update(
               "update analysis.jobs set status='QUEUED',consecutive_failures=0,error_code=null,error_message=null,retry_at=null,execution_id=null,execution_owner=null,finished_at=null where job_id=?",
               id);
         });
   }
 
+  /**
+   * 실패로 끝난 모델 작업을 다시 보낼 수 있게 연다. 추론 서버가 실패로 끝낸 모델은 준비한 입력을 그대로 쓰는 같은 요청의 새 회차로 보내고, 옛 회차는 닫아 더는
+   * 확인되지 않은 실행으로 세지 않는다. modelKind가 null이면 모든 모델, 아니면 그 모델만 연다(Alert 유형 판정의 같은 밤 자동 재시도는
+   * ALERT_TYPE만 연다).
+   */
+  public static void reopenFailedModels(JdbcTemplate jdbc, long id, String modelKind) {
+    String run = "(select current_run_id from analysis.jobs where job_id=?)";
+    String kind = " and (?::text is null or model_kind=?::text)";
+    jdbc.update(
+        """
+        insert into analysis.model_requests(request_id,execution_round,run_id,model_kind,status)
+        select request_id,execution_round+1,run_id,model_kind,'REGISTERED' from analysis.model_tasks
+        where run_id=%s and phase='WAIT_REMOTE' and status='FAILED'%s
+        on conflict do nothing
+        """
+            .formatted(run, kind),
+        id,
+        modelKind,
+        modelKind);
+    jdbc.update(
+        """
+        update analysis.model_requests m set status='ALREADY_FINISHED' from analysis.model_tasks t
+        where t.run_id=%s and t.phase='WAIT_REMOTE' and t.status='FAILED' and m.request_id=t.request_id
+          and m.execution_round=t.execution_round and m.status in ('REGISTERED','PUBLISHED')
+          and (?::text is null or t.model_kind=?::text)
+        """
+            .formatted(run),
+        id,
+        modelKind,
+        modelKind);
+    jdbc.update(
+        """
+        update analysis.model_tasks set phase='PUBLISH',status='READY',execution_round=execution_round+1,
+          remote_revision=null,remote_snapshot=null,remote_deadline_at=null,next_poll_at=null,
+          last_event_id=null,consecutive_failures=0,error_code=null,action_required=false,
+          retry_at=null,finished_at=null,updated_at=now()
+        where run_id=%s and phase='WAIT_REMOTE' and status='FAILED'%s
+        """
+            .formatted(run, kind),
+        id,
+        modelKind,
+        modelKind);
+    jdbc.update(
+        """
+        update analysis.model_tasks set status='READY',consecutive_failures=0,error_code=null,
+          action_required=false,retry_at=null,updated_at=now()
+        where run_id=%s and phase in ('PREPARE','PUBLISH','COLLECT') and status='FAILED'%s
+        """
+            .formatted(run, kind),
+        id,
+        modelKind,
+        modelKind);
+  }
+
   void lock(long id) {
-    AnalysisRunService.integrationLock(jdbc);
+    AnalysisRunService.ingestLock(jdbc);
     if (jdbc.queryForList(
             "select job_id from analysis.jobs where job_id=? for update", Long.class, id)
         .isEmpty()) throw ApiException.notFound("작업 없음");
@@ -307,12 +318,7 @@ public class AnalysisService {
   boolean owns(Job expected) {
     Job actual = job(expected.id());
     return actual.status().equals("RUNNING")
-        && Objects.equals(expected.executionId(), actual.executionId())
-        && !Boolean.TRUE.equals(
-            jdbc.queryForObject(
-                "select exists(select 1 from analysis.runs r join analysis.jobs b on b.current_run_id=r.run_id where b.job_id=? and r.status in ('CANCEL_REQUESTED','CANCELLED'))",
-                Boolean.class,
-                expected.id()));
+        && Objects.equals(expected.executionId(), actual.executionId());
   }
 
   public Map<String, Object> detail(long id) {
@@ -346,11 +352,6 @@ public class AnalysisService {
     for (String key : List.of("uploads", "failures", "models"))
       for (Object row : (List<?>) result.get(key))
         ((Map<String, Object>) row).replaceAll((name, value) -> jsonValue(value));
-    result.put(
-        "cancellations",
-        jdbc.queryForList(
-            "select o.cancel_id as \"cancelId\",o.attempts,o.error_code as \"errorCode\",o.acknowledged_at as \"acknowledgedAt\",(o.attempts>=3 and o.acknowledged_at is null) as \"actionRequired\" from analysis.cancel_outbox o join analysis.model_requests m using(request_id,execution_round) join analysis.runs r using(run_id) where r.job_id=?",
-            id));
     return result;
   }
 

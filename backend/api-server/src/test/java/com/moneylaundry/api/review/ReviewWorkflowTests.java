@@ -8,6 +8,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.moneylaundry.api.TestcontainersConfiguration;
 import com.moneylaundry.api.analysis.AnalysisScheduler;
 import java.util.*;
+import org.assertj.core.api.InstanceOfAssertFactories;
 import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -78,7 +79,7 @@ class ReviewWorkflowTests {
       t.put("paymentCurrency", "USD");
       t.put("receivingCurrency", "USD");
       t.put("paymentFormat", "ACH");
-      t.put("scores", Map.of("p_laundering", .9, "p_0", .1, "p_1", .9));
+      t.put("scores", Map.of("p_laundering", .9));
       items.add(t);
     }
     jdbc.update(
@@ -94,12 +95,12 @@ class ReviewWorkflowTests {
             Long.class);
     long account =
         jdbc.queryForObject(
-            "insert into core.accounts(bank_id,service_account_id,owner_id) values(999998,gen_random_uuid(),?) returning account_id",
+            "insert into core.accounts(bank_id,owner_id) values(999998,?) returning account_id",
             Long.class,
             owned);
     for (var item : items) {
       jdbc.update(
-          "insert into ledger.transactions(tx_id,occurred_at,from_account_id,to_account_id,amount_received,receiving_currency,amount_paid,payment_currency,payment_format,amount_usd,fx_rate_version,business_date,integration_status) overriding system value values(?,'2023-09-01',?,?,100,'USD',100,'USD','ACH',100,'fx_rates_usd_v1','2023-09-01','HELD')",
+          "insert into ledger.transactions(tx_id,occurred_at,from_account_id,to_account_id,amount_received,receiving_currency,amount_paid,payment_currency,payment_format,amount_usd,fx_rate_version,business_date) overriding system value values(?,'2023-09-01',?,?,100,'USD',100,'USD','ACH',100,'fx_rates_usd_v1','2023-09-01')",
           item.get("txId"),
           account,
           account);
@@ -147,18 +148,53 @@ class ReviewWorkflowTests {
             .content(encode(body)));
   }
 
+  Map<String, Object> read(String path) throws Exception {
+    return object(
+        mvc.perform(get(path).session(session))
+            .andExpect(status().isOk())
+            .andReturn()
+            .getResponse()
+            .getContentAsString(java.nio.charset.StandardCharsets.UTF_8));
+  }
+
+  /** board의 한 건. 같은 건을 바뀐 건만 받기로 받아도 board와 똑같은지 매번 함께 확인한다. */
   Map<String, Object> boardCase(long id) throws Exception {
-    var board =
-        object(
-            mvc.perform(get("/api/v1/review/board").session(session))
-                .andExpect(status().isOk())
-                .andReturn()
-                .getResponse()
-                .getContentAsString(java.nio.charset.StandardCharsets.UTF_8));
-    return rows(board.get("cases")).stream()
-        .filter(c -> number(c.get("caseId")) == id)
-        .findFirst()
-        .orElseThrow();
+    var board = read("/api/v1/review/board");
+    var item =
+        rows(board.get("cases")).stream()
+            .filter(c -> number(c.get("caseId")) == id)
+            .findFirst()
+            .orElseThrow();
+    var part = read("/api/v1/review/board/cases?ids=" + id);
+    assertThat(part.get("businessAt")).isNotNull();
+    assertThat(rows(part.get("cases"))).containsExactly(item);
+    assertThat(part.get("missingIds")).isEqualTo(List.of());
+    var needed = new TreeSet<Long>(txIds(item));
+    for (var edit : rows(item.get("edits")))
+      for (Object tx : (List<?>) edit.get("txIds")) needed.add(number(tx));
+    assertThat(rows(part.get("transactions")))
+        .isEqualTo(
+            rows(board.get("transactions")).stream()
+                .filter(t -> needed.contains(number(t.get("txId"))))
+                .toList());
+    return item;
+  }
+
+  String version() throws Exception {
+    return read("/api/v1/review/board/version").get("version").toString();
+  }
+
+  /** 동작을 하고 board 표식이 바뀌었는지 본다. 아무것도 안 했을 때는 그대로여야 한다. */
+  String changed(String before, ThrowingAction action) throws Exception {
+    assertThat(version()).isEqualTo(before);
+    action.run();
+    String after = version();
+    assertThat(after).isNotEqualTo(before);
+    return after;
+  }
+
+  interface ThrowingAction {
+    void run() throws Exception;
   }
 
   List<Long> txIds(Map<String, Object> item) {
@@ -281,6 +317,13 @@ class ReviewWorkflowTests {
     assertThat(created.get("kind")).isEqualTo("EPISODE");
     assertThat(created.get("status")).isEqualTo("OPEN");
     assertThat(created.get("linkedAlertIds")).isEqualTo(List.of((int) a, (int) b));
+    // 묶을 때 적은 사유가 연결 기록으로 내려간다. Alert에는 연결 기록이 없다.
+    assertThat(rows(created.get("links")))
+        .extracting(l -> l.get("action"), l -> l.get("alertIds"), l -> l.get("reason"))
+        .containsExactly(tuple("TRANSFER", List.of((int) a, (int) b), "같은 자금 흐름"));
+    assertThat(rows(created.get("links")).getFirst().get("actor")).isNotNull();
+    assertThat(rows(created.get("links")).getFirst().get("at")).isNotNull();
+    assertThat(boardCase(a)).doesNotContainKey("links");
     // Episode 거래는 묶인 Alert의 남은 거래를 모은 것이다. 제외한 거래는 들어오지 않는다.
     assertThat(txIds(created)).containsExactly(2L, 3L, 11L, 12L, 13L);
     var transferred = boardCase(a);
@@ -304,6 +347,13 @@ class ReviewWorkflowTests {
         .andExpect(jsonPath("$.dissolved").value(false));
     assertThat(boardCase(c).get("status")).isEqualTo("OPEN");
     assertThat(boardCase(c).get("episodeId")).isNull();
+    // 편입과 연결 해제도 사유와 함께 순서대로 남는다.
+    assertThat(rows(boardCase(episode).get("links")))
+        .extracting(l -> l.get("action"), l -> l.get("alertIds"), l -> l.get("reason"))
+        .containsExactly(
+            tuple("TRANSFER", List.of((int) a, (int) b), "같은 자금 흐름"),
+            tuple("TRANSFER", List.of((int) c), "편입"),
+            tuple("UNLINK", List.of((int) c), "해제"));
 
     // 판정하면 묶인 Alert의 조사 대상 거래도 같은 판정을 따른다.
     send("/cases/" + episode + "/judgment", judgment("NORMAL")).andExpect(status().isOk());
@@ -595,5 +645,292 @@ class ReviewWorkflowTests {
     login("l1b"); // 새 담당자에게도 요청이 보인다.
     assertThat(latestRequest().get("assignee")).isEqualTo("l1b");
     send("/cases/" + a + "/start", Map.of()).andExpect(status().isOk());
+  }
+
+  @Test
+  void board_transactions_carry_owner_types() throws Exception {
+    long a = alert(l1, 1);
+    jdbc.update("update core.owners set entity_type='Corporation'");
+    long receiver =
+        jdbc.queryForObject(
+            "insert into core.owners(service_owner_id,display_name,entity_type) values(gen_random_uuid(),gen_random_uuid()::text,'Individual') returning owner_id",
+            Long.class);
+    long account =
+        jdbc.queryForObject(
+            "insert into core.accounts(bank_id,owner_id) values(999998,?) returning account_id",
+            Long.class,
+            receiver);
+    jdbc.update("update ledger.transactions set to_account_id=? where tx_id=1", account);
+    login("l1a");
+    for (String path : List.of("/api/v1/review/board", "/api/v1/review/board/cases?ids=" + a)) {
+      var transactions = rows(read(path).get("transactions"));
+      assertThat(transactions.stream().filter(t -> number(t.get("txId")) == 1).findFirst())
+          .hasValueSatisfying(
+              t ->
+                  assertThat(t)
+                      .containsEntry("fromOwnerType", "Corporation")
+                      .containsEntry("toOwnerType", "Individual"));
+      assertThat(transactions.stream().filter(t -> number(t.get("txId")) == 2).findFirst())
+          .hasValueSatisfying(
+              t ->
+                  assertThat(t)
+                      .containsEntry("fromOwnerType", "Corporation")
+                      .containsEntry("toOwnerType", "Corporation"));
+    }
+  }
+
+  @Test
+  void board_cases_returns_requested_cases_and_missing_ids() throws Exception {
+    long a = alert(l1, 1), b = alert(l1, 11);
+    login("l1a");
+    var part = read("/api/v1/review/board/cases?ids=" + b + "," + a + ",999999," + a);
+    assertThat(rows(part.get("cases"))).extracting(c -> number(c.get("caseId"))).contains(a, b);
+    assertThat(rows(part.get("cases"))).hasSize(2);
+    assertThat(part.get("missingIds")).isEqualTo(List.of(999999));
+    assertThat(part).doesNotContainKey("nextEpisodeId"); // 새 Episode 번호를 잡지 않는다.
+    // 합쳐진 Alert는 board에 없으므로 missingIds로 알려 화면에서 빼게 한다.
+    jdbc.update("update review.alerts set merged_into_alert_id=? where alert_id=?", b, a);
+    assertThat(read("/api/v1/review/board/cases?ids=" + a).get("missingIds"))
+        .isEqualTo(List.of((int) a));
+    mvc.perform(get("/api/v1/review/board/cases?ids=").session(session))
+        .andExpect(status().isBadRequest());
+    var limit =
+        String.join(
+            ",", java.util.stream.LongStream.rangeClosed(1, 200).mapToObj(Long::toString).toList());
+    mvc.perform(get("/api/v1/review/board/cases?ids=" + limit).session(session))
+        .andExpect(status().isOk());
+    mvc.perform(get("/api/v1/review/board/cases?ids=" + limit + ",201").session(session))
+        .andExpect(status().isBadRequest());
+    mvc.perform(get("/api/v1/review/board/cases?ids=x").session(session))
+        .andExpect(status().isBadRequest());
+  }
+
+  @Test
+  void board_version_changes_with_every_visible_change_and_only_then() throws Exception {
+    long a = alert(l1, 1), b = alert(l1, 11), c = alert(l1, 21);
+    login("l1a");
+    String v = version();
+    assertThat(version()).isEqualTo(v); // 아무것도 안 하면 그대로다.
+    // board도 같은 표식을 담아, 화면이 받은 board와 서버의 지금 표식을 비교할 수 있다.
+    assertThat(read("/api/v1/review/board").get("version")).isEqualTo(v);
+    v = changed(v, () -> send("/cases/" + a + "/read", Map.of()).andExpect(status().isOk()));
+    v = changed(v, () -> send("/cases/" + a + "/start", Map.of()).andExpect(status().isOk()));
+    v =
+        changed(
+            v,
+            () ->
+                send(
+                        "/cases/" + a + "/transaction-edits",
+                        Map.of("txIds", List.of(1), "reason", "제외"))
+                    .andExpect(status().isOk()));
+    v =
+        changed(
+            v,
+            () ->
+                send(
+                        "/cases/" + a + "/transaction-edits",
+                        Map.of("txIds", List.of(2), "targetAlertId", b, "reason", "이동"))
+                    .andExpect(status().isOk()));
+    v =
+        changed(
+            v,
+            () ->
+                send("/cases/" + a + "/judgment", judgment("SUSPICIOUS"))
+                    .andExpect(status().isOk()));
+    long[] episode = new long[1];
+    v =
+        changed(
+            v,
+            () ->
+                episode[0] =
+                    number(
+                        object(
+                                send("/episodes", Map.of("alertIds", List.of(b, c), "reason", "묶기"))
+                                    .andExpect(status().isOk())
+                                    .andReturn()
+                                    .getResponse()
+                                    .getContentAsString())
+                            .get("episodeId")));
+    v =
+        changed(
+            v,
+            () ->
+                send(
+                        "/episodes/" + episode[0] + "/unlink",
+                        Map.of("alertIds", List.of(c), "reason", "해제"))
+                    .andExpect(status().isOk()));
+    login("admin");
+    v =
+        changed(
+            v,
+            () ->
+                request(Map.of("type", "assign", "caseId", c, "recipient", "l1b", "reason", "재배정"))
+                    .andExpect(status().isOk()));
+    v =
+        changed(
+            v,
+            () ->
+                request(
+                        Map.of(
+                            "type",
+                            "deadline",
+                            "caseId",
+                            c,
+                            "recipient",
+                            "l1b",
+                            "reason",
+                            "기한",
+                            "deadline",
+                            "2023-09-10"))
+                    .andExpect(status().isOk()));
+    // 새 분석 실행이 공개되면 거래 점수가 바뀔 수 있으므로 표식도 바뀐다.
+    changed(
+        v,
+        () -> {
+          UUID next = UUID.randomUUID();
+          long job = jdbc.queryForObject("select job_id from analysis.jobs", Long.class);
+          jdbc.update(
+              "insert into analysis.runs(run_id,job_id,input_revision,status) values(?,?,2,'COMPLETED')",
+              next,
+              job);
+          jdbc.update("update analysis.jobs set current_run_id=? where job_id=?", next, job);
+        });
+  }
+
+  /** 재판정 상태와 유형 열. */
+  Map<String, Object> typeOf(long alert) {
+    return jdbc.queryForMap(
+        "select type_code,type_probability,type_model_version,type_status,type_request from review.alerts where alert_id=?",
+        alert);
+  }
+
+  /** 워커 대역: 받은 요청을 기록하고, answer 가 돌려준 결과(null 이면 결과 파일 없음)를 쓴다. 프로세스는 바로 끝나는 java -version 이다. */
+  AlertTypeRejudge rejudge(
+      java.nio.file.Path storage,
+      List<Map<String, Object>> received,
+      java.util.function.Function<Map<String, Object>, Map<String, Object>> answer) {
+    var worker =
+        org.mockito.Mockito.mock(com.moneylaundry.api.analysis.worker.PythonAnalysisExecutor.class);
+    var json = new tools.jackson.databind.ObjectMapper();
+    org.mockito.Mockito.when(worker.workerStorage()).thenReturn(storage);
+    org.mockito.Mockito.when(
+            worker.workerEntry(
+                org.mockito.ArgumentMatchers.eq(AlertTypeRejudge.ENTRY),
+                org.mockito.ArgumentMatchers.anyList()))
+        .thenAnswer(
+            call -> {
+              List<String> args = call.getArgument(1);
+              @SuppressWarnings("unchecked")
+              Map<String, Object> request =
+                  json.readValue(new java.io.File(args.get(1)), Map.class);
+              received.add(request);
+              var result = answer.apply(request);
+              if (result != null) json.writeValue(new java.io.File(args.get(3)), result);
+              return new ProcessBuilder(
+                      ProcessHandle.current().info().command().orElseThrow(), "-version")
+                  .redirectErrorStream(true)
+                  .redirectOutput(ProcessBuilder.Redirect.DISCARD);
+            });
+    return new AlertTypeRejudge(
+        jdbc, worker, "https://inference.example", java.time.Duration.ofMinutes(1));
+  }
+
+  static Map<String, Object> judged(Map<String, Object> request, String top) {
+    var types = new ArrayList<Map<String, Object>>();
+    for (var alert : rows(request.get("alerts"))) {
+      var probabilities = new LinkedHashMap<String, Object>();
+      for (String code : AlertTypeView.CODES) probabilities.put(code, code.equals(top) ? .5 : .1);
+      types.add(Map.of("alertId", alert.get("alertId"), "probabilities", probabilities));
+    }
+    return Map.of(
+        "modelVersion", "test-type-v1", "requestId", UUID.randomUUID().toString(), "types", types);
+  }
+
+  @Test
+  void edited_alerts_alone_are_judged_again_and_a_stale_or_failed_result_keeps_the_type()
+      throws Exception {
+    long a = alert(l1, 1), b = alert(l1, 11), untouched = alert(l1, 21);
+    jdbc.update(
+        "update review.alerts set type_code='FAN_IN',type_probability=.4,type_model_version='night',type_probabilities='{\"FAN_OUT\":0.1,\"FAN_IN\":0.4,\"CYCLE\":0.1,\"SCATTER_GATHER\":0.1,\"GATHER_SCATTER\":0.1,\"RANDOM\":0.2}' where alert_id in (?,?)",
+        b,
+        untouched);
+    login("l1a");
+    send("/cases/" + a + "/transaction-edits", Map.of("txIds", List.of(1), "reason", "제외"))
+        .andExpect(status().isOk());
+    send(
+            "/cases/" + a + "/transaction-edits",
+            Map.of("txIds", List.of(2), "targetAlertId", b, "reason", "같은 흐름"))
+        .andExpect(status().isOk());
+    // 빼면 그 Alert 하나, 옮기면 두 Alert 가 재판정 대기가 된다. 앞의 유형은 그대로 보인다.
+    assertThat(typeOf(a)).containsEntry("type_status", "PENDING").containsEntry("type_request", 2L);
+    assertThat(typeOf(b))
+        .containsEntry("type_status", "PENDING")
+        .containsEntry("type_request", 1L)
+        .containsEntry("type_code", "FAN_IN");
+    assertThat(typeOf(untouched)).containsEntry("type_status", "JUDGED");
+    var alertType = object(boardCase(b).get("alertType"));
+    assertThat(alertType).containsEntry("code", "FAN_IN").containsEntry("status", "PENDING");
+
+    var storage = java.nio.file.Files.createTempDirectory("aml-rejudge-test-");
+    var received = new ArrayList<Map<String, Object>>();
+    // 첫 판정 중에 b 를 다시 고친 것으로 둔다. 그 결과는 버리고 새 구성으로 한 번 더 판정한다.
+    var first = new boolean[] {true};
+    rejudge(
+            storage,
+            received,
+            request -> {
+              if (first[0]) {
+                first[0] = false;
+                jdbc.update(
+                    "update review.alerts set type_status='PENDING',type_request=type_request+1 where alert_id=?",
+                    b);
+                return judged(request, "FAN_OUT");
+              }
+              return judged(request, "CYCLE");
+            })
+        .drain();
+    assertThat(received).hasSize(2);
+    for (var request : received) {
+      // a 에는 주변 거래(3)만 남아 판정할 것이 없다. b 만 핵심 거래와 함께 간다.
+      assertThat(rows(request.get("alerts")))
+          .singleElement()
+          .satisfies(
+              item -> {
+                assertThat(number(item.get("alertId"))).isEqualTo(b);
+                assertThat(item.get("txIds")).isEqualTo(List.of(2, 11, 12));
+              });
+      // 핵심 거래 계좌 소유주들의 모든 거래. 다른 Alert 의 거래(21~23)는 계좌가 달라 빠진다.
+      assertThat(request.get("contextTxIds"))
+          .asInstanceOf(InstanceOfAssertFactories.list(Integer.class))
+          .containsExactlyInAnyOrder(1, 2, 3, 11, 12, 13);
+      assertThat(request.get("runId")).isEqualTo(run.toString());
+    }
+    assertThat(typeOf(a)).containsEntry("type_status", "JUDGED").containsEntry("type_code", null);
+    assertThat(typeOf(b))
+        .containsEntry("type_status", "JUDGED")
+        .containsEntry("type_code", "CYCLE")
+        .containsEntry("type_model_version", "test-type-v1")
+        .containsEntry("type_request", 2L);
+    assertThat(((Number) typeOf(b).get("type_probability")).doubleValue()).isEqualTo(.5);
+    assertThat(typeOf(untouched)).containsEntry("type_code", "FAN_IN");
+    try (var left = java.nio.file.Files.list(storage.resolve("rejudge-requests"))) {
+      assertThat(left).isEmpty(); // 요청 파일은 남기지 않는다.
+    }
+
+    // 결과가 없거나 보낸 Alert 와 맞지 않으면 재판정 실패로 두고 앞의 유형을 그대로 보인다.
+    var answers =
+        List.<java.util.function.Function<Map<String, Object>, Map<String, Object>>>of(
+            request -> null, request -> Map.of("modelVersion", "test-type-v1", "types", List.of()));
+    for (int i = 0; i < answers.size(); i++) {
+      var answer = answers.get(i);
+      send("/cases/" + b + "/transaction-edits", Map.of("txIds", List.of(11 + i), "reason", "제외"))
+          .andExpect(status().isOk());
+      rejudge(storage, new ArrayList<>(), answer).drain();
+      assertThat(typeOf(b))
+          .containsEntry("type_status", "FAILED")
+          .containsEntry("type_code", "CYCLE");
+      assertThat(object(boardCase(b).get("alertType"))).containsEntry("status", "FAILED");
+    }
+    org.springframework.util.FileSystemUtils.deleteRecursively(storage);
   }
 }

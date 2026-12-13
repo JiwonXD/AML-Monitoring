@@ -45,7 +45,7 @@ class QueryPerformanceTests {
     jdbc.execute(
         "insert into core.owners(owner_id,service_owner_id,display_name) overriding system value select n,gen_random_uuid(),'가명#'||n from generate_series(1,50381) n");
     jdbc.execute(
-        "insert into core.accounts(account_id,service_account_id,bank_id,owner_id) overriding system value select n,gen_random_uuid(),1+(n%10),1+((n-1)%50381) from generate_series(1,76754) n");
+        "insert into core.accounts(account_id,account_no,bank_id,owner_id) overriding system value select n,n,1+(n%10),1+((n-1)%50381) from generate_series(1,76754) n");
     long ledgerStarted = System.nanoTime();
     jdbc.execute(
         "insert into ledger.transactions(tx_id,occurred_at,business_date,from_account_id,to_account_id,amount_received,receiving_currency,amount_paid,payment_currency,payment_format,amount_usd,fx_rate_version) overriding system value select n,timestamptz '2023-08-31 00:00+09'+((n-1)%864000)*interval '1 second',date '2023-08-31'+((n-1)%10),1+((n-1)%76754),1+(n%76754),100,'USD',100,'USD','ACH',100,'fx_rates_usd_v1' from generate_series(1,690519) n");
@@ -79,7 +79,7 @@ class QueryPerformanceTests {
        'txId',t.tx_id,'role',case when t.tx_id<a.alert_id*7+9 then 'SEED' else 'CONTEXT' end,'occurredAt','2023-09-01T00:00:00Z',
        'fromAccountId',f.service_account_id,'toAccountId',r.service_account_id,
        'amountPaid',100,'amountReceived',100,'paymentCurrency','USD','receivingCurrency','USD',
-       'paymentFormat','ACH','scores',jsonb_build_object('p_laundering',.9,'p_0',.1,'p_1',.9))),
+       'paymentFormat','ACH','scores',jsonb_build_object('p_laundering',.9))),
        'seeds',jsonb_agg(jsonb_build_object('txId',t.tx_id,'threshold',.7)),'summary',jsonb_build_object('scoreMax',.9))
       from review.alerts a join ledger.transactions t on t.tx_id between a.alert_id*7 and a.alert_id*7+30
       join core.accounts f on f.account_id=t.from_account_id join core.accounts r on r.account_id=t.to_account_id
@@ -90,7 +90,7 @@ class QueryPerformanceTests {
         "insert into review.alert_transactions select a.alert_id,1,t.tx_id,case when t.tx_id<a.alert_id*7+9 then 'SEED' else 'CONTEXT' end,'[]'::jsonb,case when t.tx_id<a.alert_id*7+9 then .9 end from review.alerts a join ledger.transactions t on t.tx_id between a.alert_id*7 and a.alert_id*7+30");
     jdbc.execute("update review.alert_versions set published_at=now()");
     jdbc.execute(
-        "update review.alerts set published_version=1,summary=jsonb_build_object('riskScore',.9,'txCount',31,'seedCount',9,'primaryType','Fan-out','primaryTypes',jsonb_build_array('Fan-out'),'pendingCount',9)");
+        "update review.alerts set published_version=1,summary=jsonb_build_object('riskScore',.9,'txCount',31,'seedCount',9,'pendingCount',9)");
     jdbc.execute("update ops.business_clock set business_at='2023-09-10 09:00+09'");
     for (String table :
         new String[] {

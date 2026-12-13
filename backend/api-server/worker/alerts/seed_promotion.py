@@ -11,7 +11,8 @@ window's stored scores (nothing carries over between runs):
    ``floor`` with a known amount are followed.
 
 ``low`` and ``floor`` depend on the model's score scale and live in the bound binary model's spec;
-a model without them gets no promotion.
+a model without them gets no promotion. Measured in the Alert generator study (2026-11-04,
+small set tuning, medium set test).
 """
 from bisect import bisect_left
 from collections import defaultdict, deque
