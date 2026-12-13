@@ -1,61 +1,66 @@
 # 자금세탁 의심거래 모니터링 서비스 (AML RADAR)
 
-여러 은행의 날짜별 거래 원장을 한곳에 모아 그래프 모델로 의심 거래를 찾고, 자금 흐름 단위로 묶은 Alert를 조사자가 검토하고 판정하는 모니터링 서비스입니다.
+**여러 은행의 거래 원장을 한곳에서 분석**해, 은행 경계를 넘는 세탁 흐름을 찾고 조사하는 서비스입니다.
 
-- 구분: 팀 프로젝트 (AI 개발자 양성 과정, 인공지능사관학교), 5인
-- 기간: 2026.08 ~ 2026.12
-- 담당: 설계, 백엔드, QA. Alert 생성기는 제가 설계하고 구현했습니다.
-- 이 저장소는 제가 맡은 부분을 정리한 공개용 정리본입니다. 팀 저장소는 비공개이며 요청 시 코드 열람이 가능합니다.
+| 구분 | 내용 |
+|---|---|
+| 프로젝트 | 팀 프로젝트, 5인 (AI 개발자 양성 과정, 인공지능사관학교) |
+| 기간 | 2026.08 ~ 2026.12 |
+| 담당 | **설계, 백엔드, QA**<br>Alert 생성기 **설계와 구현** |
 
-이 README는 저장소 안내서입니다. 처음 보는 분은 위에서부터 차례로 읽으면 됩니다. 각 사건의 자세한 이야기는 [`docs/story/`](docs/story/)에 있습니다.
+> [!NOTE]
+> 제가 맡은 부분을 정리한 **공개용 정리본**입니다.<br>
+> 팀 저장소는 비공개이며, 요청 시 열람할 수 있습니다.
 
-## 시연 영상
+<br>
 
-[시연 영상 보기 (2분 38초)](docs/demo/aml_radar_demo.mp4)
+## 🎬 시연 영상
 
-배포한 서비스의 실제 화면으로 조사 흐름(Alert 조사 → Episode 묶기 → 판정 → AI 보고서)을 보여 줍니다.
+▶ **[시연 영상 보기 (2분 38초)](docs/demo/aml_radar_demo.mp4)**
 
----
+Alert 조사 → Episode 묶기 → 판정 → AI 보고서
 
-## 1. 이 서비스가 하는 일
+<br>
 
-은행 한 곳은 자기 고객의 거래만 봅니다. 돈이 여러 은행을 거쳐 돌면 각 은행에서는 흐름의 조각만 보입니다. 여러 은행의 원장을 한곳에서 보면 경계를 넘는 흐름 전체를 볼 수 있습니다.
+## 1. 한눈에 보기
 
 ```mermaid
 flowchart LR
-    B1[은행 A 원장] --> C
-    B2[은행 B 원장] --> C
-    B3[은행 C 원장] --> C
-    C["중앙 분석<br/>거래마다 세탁 의심 점수"] --> G["Alert 생성기<br/>의심 거래를 자금 흐름 단위로 묶음"]
-    G --> R["조사자<br/>검토, Episode 묶기, 판정"]
-    R --> AI["AI 분석 보고서<br/>의심거래보고 작성용"]
+    B1[은행 A] --> C
+    B2[은행 B] --> C
+    B3[은행 C] --> C
+    C["중앙 분석<br/>거래별 의심 점수"] --> G["Alert 생성기<br/>자금 흐름 단위로 묶기"]
+    G --> R["조사자<br/>검토, 묶기, 판정"]
+    R --> AI["AI 분석 보고서"]
 ```
 
-## 2. 하루 분석이 도는 순서
+> [!TIP]
+> **핵심 결과**
+> - 하루 분석 시간 **1,025분 → 93분** (같은 9일, DB 사양 그대로)
+> - 패턴 세탁 탐지 **51% → 75%** (모델 교체, 같은 데이터)
+> - 은행 경계를 넘는 흐름 포착 **한 은행 67% → 통합 Alert 85%**
 
-매일 컷오프에 하루치 분석이 시작됩니다. 실패하면 실패한 단계부터 이어서 다시 합니다.
+<br>
+
+## 2. 하루 분석 순서
 
 ```mermaid
 flowchart LR
-    A[원장 적재] --> B["분석 입력 고정<br/>재시도해도 같은 입력"]
+    A[원장 적재] --> B["입력 고정"]
     B --> C[모델 입력 준비]
-    C --> D["이진 추론<br/>추론 서버"]
+    C --> D["이진 추론"]
     D --> E[점수 저장]
-    E --> F["Alert 구성<br/>최근 60일 안에서 묶기"]
-    F --> G["Alert 유형 판정<br/>추론 서버"]
-    G --> H["Alert 공개<br/>한 트랜잭션"]
+    E --> F["Alert 구성"]
+    F --> G["Alert 유형 판정"]
+    G --> H["Alert 공개"]
+    style F fill:#2f6bff,color:#fff
 ```
 
-| 순서 | 단계 | 하는 일 | 실행 위치 |
-|---|---|---|---|
-| 1 | 적재 완료 대기 | 컷오프까지 받은 파일의 적재를 기다림 | Spring |
-| 2 | 분석 입력 고정 | 이번 실행이 읽을 거래 집합을 고정 | Spring |
-| 3 | 모델 입력 준비 | 모델과 무관한 재료 파일 작성 | Python 워커 |
-| 4 | 이진 모델 추론 | S3에 입력 게시, 추론 서버에 요청, 상태 확인 | Python 워커, 추론 서버 |
-| 5 | 점수 저장 | 결과 검증 후 거래별 점수 저장 | Python 워커 |
-| 6 | Alert 구성 | 의심 거래를 자금 흐름 단위로 묶고 주변 거래를 붙여 Alert 계획 작성 | Python 워커 |
-| 7 | Alert 유형 판정 | Alert마다 6가지 자금 흐름 유형 확률을 받음 | Python 워커, 추론 서버 |
-| 8 | Alert 공개 | 계획 검증 후 점수와 Alert를 한 트랜잭션으로 공개 | Spring |
+- **실패하면** 실패한 단계부터 이어서
+- **재시도해도** 같은 입력으로 계산
+- **공개는** 한 트랜잭션으로
+
+<br>
 
 ## 3. 전체 여정
 
@@ -65,254 +70,207 @@ gantt
     dateFormat YYYY-MM-DD
     axisFormat %m-%d
     section 1부 시작
-    목업과 설계, 데이터 함정       :2026-08-12, 2026-08-31
-    원장 수집, 첫 전체 왕복        :2026-09-01, 2026-10-08
+    목업, 데이터 함정            :2026-08-12, 2026-08-31
+    원장 수집, 첫 전체 왕복       :2026-09-01, 2026-10-08
     section 2부 알고리즘
-    Alert 생성기 재설계           :2026-10-09, 2026-10-23
-    생성기 평가, 근본 고찰         :2026-10-25, 2026-11-06
-    유형 분류 왕복, 모델 교체      :2026-10-17, 2026-12-04
+    Alert 생성기 재설계          :2026-10-09, 2026-10-23
+    생성기 평가와 근본 고찰       :2026-10-25, 2026-11-06
+    유형 분류, 모델 교체          :2026-10-17, 2026-12-04
     section 3부 처리 시간
-    입력 장부, 구조 정리          :2026-10-14, 2026-10-20
-    부하 테스트, 바뀐 것만 보내기   :2026-10-20, 2026-11-01
-    누적 처리시간 최적화 A~G       :2026-11-15, 2026-11-19
-    데이터 전체로 키우기           :2026-11-25, 2026-11-27
+    입력 장부, 구조 정리         :2026-10-14, 2026-10-20
+    바뀐 거래만 보내기            :2026-10-20, 2026-11-01
+    누적 처리시간 최적화          :2026-11-15, 2026-11-19
+    데이터 전체로 키우기          :2026-11-25, 2026-11-27
     section 4부 화면 기준
-    서빙 층 재구성               :2026-11-21, 2026-11-24
-    사용성 검수, 조회 시간 해결     :2026-11-27, 2026-12-04
+    서빙 층 재구성              :2026-11-21, 2026-11-24
+    사용성 검수, 조회 시간        :2026-11-27, 2026-12-04
     section 5부 마무리
-    운영 배포                   :2026-11-29, 2026-12-06
-    시연 준비, 목표 검증 지표       :2026-12-04, 2026-12-07
-    최종 발표 (팀장 발표)          :milestone, 2026-12-12, 0d
+    운영 배포                  :2026-11-29, 2026-12-06
+    시연 준비, 목표 검증          :2026-12-04, 2026-12-07
+    최종 발표 (팀장 발표)         :milestone, 2026-12-12, 0d
 ```
+
+<br>
 
 ## 4. 목표를 검증한 지표
 
-목표는 "여러 은행을 한곳에서 보면 경계를 넘는 세탁 흐름을 잡을 수 있는가"였습니다. 같은 세탁 패턴 블록을 두 시야로 비교했습니다. ([사건 28](docs/story/05_wrapup.md#사건-28-목표-검증-지표-여러-은행을-한곳에서-보면-경계를-넘는-흐름을-잡는가-12-07))
+> [!IMPORTANT]
+> **질문**: 여러 은행을 한곳에서 보면, 경계를 넘는 세탁 흐름을 잡을 수 있는가?
 
-| 시야 | 블록 거래 중 담은 몫 |
+같은 세탁 패턴을 **두 시야**로 비교했습니다.
+
+| 시야 | 담은 몫 |
 |---|---:|
-| 한 은행이 볼 수 있는 최대 몫 | 67.04% |
-| 실제 Alert 하나가 담은 몫 | 84.52% |
+| 한 은행이 볼 수 있는 최대 | 67.04% |
+| **통합 Alert 하나** | **84.52%** |
 
-- 블록 302개 중 190개(62.91%)는 전체가 Alert 하나에 들어갔습니다.
-- 이득은 돈이 여러 은행을 도는 유형에서 컸습니다(RANDOM +55.53%p, CYCLE +45.03%p).
-- 조건: dev 전체 데이터, 분석 기간에 시작한 블록, 판정 거래만. 한 은행 값은 탐지가 아니라 상한이라 두 값의 성격이 다릅니다.
+- 이득이 큰 유형: **RANDOM +55.5%p**, **CYCLE +45.0%p** (여러 은행을 도는 흐름)
+- 조건: dev 전체 데이터, 패턴 302개, 판정 거래 기준
 
-## 5. 이 프로젝트에서 한 일
+[자세히 →](docs/story/05_wrapup.md)
 
-사건마다 **문제 → 원인 추적 → 선택지 → 결정 → 결과** 순서로 적었습니다. 숫자는 기록된 측정값만 쓰고, 조건을 함께 적었습니다.
+<br>
 
-| # | 사건 | 한 줄 문제 | 결과 |
-|---|---|---|---|
-| | **[1부. 시작](docs/story/01_start.md)** | | |
-| 1 | 목업으로 시작해 설계 굳히기 | 서비스 범위 미정, 배치 단위 변경 | 날짜별 수집 → 일별 분석 구조 확정 |
-| 2 | 모델 기준선에서 찾은 데이터 함정 | 고정 환율, 구간 경계에서 잘리는 패턴 | 함정 기록 후 백엔드로 이동 |
-| 3 | 믿을 수 없는 입력은 분석하지 않는다 | 소유자 이름 불일치 파일 | 오류 파일 통째 보류 원칙 |
-| 4 | 첫 전체 왕복과 중간 시연 | 첫 배포 기동 실패, 과다 묶음 | 업로드부터 Alert 저장까지 첫 관통 |
-| 4-1 | 배포 이미지 파일 누락 4번 반복 | 새 워커 import 실패 | 빌드 단계 전체 import 검사 |
-| 4-2 | 상위 10개 은행 규모 조회 병목 | Alert 첫 화면 16.652초 | 조회와 집계 분리, 동시 10화면 최대 0.850초 |
-| | **[2부. 핵심 알고리즘 다시 짓기](docs/story/02_algorithm.md)** | | |
-| 5 | Alert 생성기 재설계 | Alert 과다, 정상 거래뿐인 Alert | Alert 2,527 → 466, 정상뿐 Alert 825.8 → 10.2 (씨앗 1,000건당) |
-| 5-1 | Alert 계획 준비 폭증 | 9일째 990초, 10일 연속 실패 | 9일째 3,075 → 778초, 메모리 67% 감소 |
-| 6 | 설정값 출처 검수 | 기간 상한을 늘리면 좋아 보임 | 값이 데이터 길이를 잰 것임을 발견, 개선안 철회 |
-| 7 | 평가 데이터는 원칙으로 | 유형 정답률 11.53% | 잘린 원장이 원인, 다시 정한 시험에서 96.83% |
-| 8 | 모델 오차를 전제로 묶기 | 모델이 놓친 거래에서 패턴이 끊김 | 통째 묶임 56.62 → 72.85% |
-| 9 | 기준을 바로잡자 뒤집힌 결론 | 좋아 보이는 개선 | 1:1 기준 62.0% vs 57.6%로 되돌림 |
-| 10 | 유형 분류의 왕복 | 결제 방식으로 판정하던 트리 | Alert 단위 6유형으로 최종 재설계 |
-| 11 | 두 모델 교체와 교체 구조 | 모델 입력 변환 코드 없음 | 패턴 세탁 탐지 51.36 → 75.23%, 추론 393.7 → 80.1분 |
-| | **[3부. 쌓일수록 느려지는 문제](docs/story/03_throughput.md)** | | |
-| 12 | 업무 시계 단일화 | 달력이 1,144일로 부풂 | 5 ~ 6일로 복구 |
-| 13 | 분석 입력을 사진에서 장부로 | 매 실행 원장 전체 복사 | 입력 사본 406만 → 0행 |
-| 13-1 | PostgreSQL 실행계획 폭증 사건들 | 같은 SQL이 수십 배 느려짐 | 180초 초과 → 1.1초, 3,075 → 234.8초 등 5건 |
-| 14 | 파이프라인 흐름대로 구조 정리 | 모델 하나 바꾸는 데 파일 5개 | 모델 폴더 하나 + 등록 한 줄 |
-| 14-1 | 추론 서버 연결과 재개 구조 | 계산 중 서버가 사라짐 | 실패한 모델만 새 회차로, 결과 동일 |
-| 15 | 부하 테스트와 바뀐 거래만 보내기 | 하루 시간이 누적량에 비례 | 피처 갱신 하루 3 ~ 19초로 평평 |
-| 16 | 하루 60분을 넘자 깨진 1시간 가정들 | 제한 시간, 링크 만료, 남은 설정 | 운영 요건 기준으로 정리 |
-| 17 | 시연 데이터 고르기 | 은행을 자르면 패턴이 잘림 | 원본 통째 사용 원칙 |
-| 18 | 누적 처리시간 최적화 A ~ G | 같은 크기 날이 23.5 → 108.6분 | 같은 9일 1,025.3 → 93.3분, 사양 그대로 |
-| 19 | 데이터 전체로 키우기 | 3,189만 건, 은행 보고 구조가 무거움 | 원장 직접 적재, 메모리 2.58GB |
-| | **[4부. 쓰는 사람 기준으로](docs/story/04_serving.md)** | | |
-| 20 | 새 화면 기준 서빙 층 재구성 | 원장 조회 6 ~ 9.5초 | 0.3 ~ 0.4초 |
-| 21 | 화면 조회 시간 근본 해결 | 0KB 요청도 1.3초, 3fps | 0.16 ~ 0.21초, 60fps |
-| 22 | 사용성 검수 체크리스트와 분업 | 계속 나오는 불편 | 실측 기반 검수, 공유 보드로 분업 |
-| 23 | 그래프와 Episode 묶기 재설계 | 패턴이 Alert 경계에서 잘림 | 주변 거래 소속, 묶기 창 재설계 |
-| 24 | AI 요약과 분석 보고서 | LLM의 계산 실수와 지어내기 | 숫자는 코드, 문장은 LLM, 근거 번호 재검사 |
-| 25 | 초기화 대상 확인 504 | 테이블 세기 92.3초 | 추정 행 수 0.001초, 오차 0.03% |
-| | **[5부. 마무리](docs/story/05_wrapup.md)** | | |
-| 26 | 운영 배포 | 막는 요소 4개 | 12-06 운영 배포 |
-| 27 | 시연 준비 | 전체 분석 10 ~ 20시간 | 경량 데이터, 시연 룰 5개, 영상 |
-| 28 | 목표 검증 지표 | 한 은행 블록이 거의 없음 | 비교 방식 전환, 67.04% vs 84.52% |
-| 29 | 코드 전체 점검 | | 44건 발견, 수정은 미완 |
-| 29-1 | 운영 중 작은 장애 모음 | | 7건 |
-| 30 | 공개 저장소 | 어디까지 공개할까 | 본인 줄 비율로 범위 결정 |
+## 5. 문제 해결 기록
 
-부록: [A. 어떻게 검증했나](docs/story/appendix_a_verification.md) | [B. AI 코딩 도구와 일한 방식](docs/story/appendix_b_ai_collab.md) | [C. 문서화와 팀 소통](docs/story/appendix_c_docs.md)
+사건마다 **증상 → 원인 → 해결 → 결과** 순서입니다.<br>
+<sub>회색 글씨(배제)는 검토했지만 고르지 않은 선택지입니다.</sub>
+
+### 1부. 시작
+![1부](docs/cards/part1.png)
+<sub>자세히: [1부 문서](docs/story/01_start.md)</sub>
+
+### 2부. 핵심 알고리즘 다시 짓기
+![2부](docs/cards/part2.png)
+<sub>자세히: [2부 문서](docs/story/02_algorithm.md)</sub>
+
+### 3부. 쌓일수록 느려지는 문제
+![3부](docs/cards/part3.png)
+<sub>자세히: [3부 문서](docs/story/03_throughput.md)</sub>
+
+### 4부. 쓰는 사람 기준으로
+![4부](docs/cards/part4.png)
+<sub>자세히: [4부 문서](docs/story/04_serving.md)</sub>
+
+### 5부. 마무리
+![5부](docs/cards/part5.png)
+<sub>자세히: [5부 문서](docs/story/05_wrapup.md)</sub>
+
+<br>
+
+**부록**
+- 📏 [어떻게 검증했나](docs/story/appendix_a_verification.md)
+- 🤝 [AI 코딩 도구와 일한 방식](docs/story/appendix_b_ai_collab.md)
+- 📝 [문서화와 팀 소통](docs/story/appendix_c_docs.md)
+
+<br>
 
 ## 6. 화면
 
-실제 배포한 운영 사이트에서 찍은 화면입니다. 화면 설계와 UI는 팀원 담당이고, 저는 화면이 쓰는 API와 데이터를 만들었습니다.
+<sub>운영 사이트 실제 화면. 화면 설계와 UI는 팀원, API와 데이터는 제 담당입니다.</sub>
 
 | 화면 | 설명 |
 |---|---|
-| ![전체 대시보드](docs/screens/01_admin_dashboard.png) | 전체 대시보드. 미처리 Alert, 우선 처리 큐, AI 요약 종합 위험지수 |
-| ![개인 대시보드](docs/screens/02_staff_dashboard.png) | 직원 개인 대시보드. 내 담당 업무와 처리 흐름 |
-| ![Alert 목록](docs/screens/07_alert_board.png) | Alert 목록. 처리 전, 처리 중, 처리 완료 칸 |
-| ![Alert 개요](docs/screens/08_alert_overview.png) | Alert 개요. AI 요약, 거래 시각별 모델 점수, 룰 적중, 자금 흐름 |
-| ![Alert 그래프](docs/screens/09_alert_graph_gather_scatter.png) | Alert 자금 흐름 그래프. 가로는 홉, 세로는 시간 순서 |
-| ![관련 Alert](docs/screens/10_alert_related.png) | 계좌를 공유하는 연관 Alert 후보 |
-| ![Episode 개요](docs/screens/12_episode_overview.png) | 계좌를 공유하는 Alert 2건을 묶은 Episode |
-| ![Episode 그래프](docs/screens/13_episode_graph.png) | Episode 자금 흐름 그래프. 두 Alert의 공유 계좌 표시 |
-| ![판정](docs/screens/14_episode_judgment.png) | 정상 또는 의심 판정 입력 |
-| ![AI 보고서](docs/screens/16_ai_report.png) | 의심 판정 뒤 미리 만들어지는 AI 분석 보고서. 문장마다 근거 사실 번호 |
-| ![거래 탐색](docs/screens/06_ledger.png) | 소유주, 계좌, 거래 탐색 |
-| ![룰엔진](docs/screens/03_rules.png) | 룰엔진 목록과 백테스트 (팀원 담당 기능) |
+| ![전체 대시보드](docs/screens/01_admin_dashboard.png) | **전체 대시보드**<br>미처리 Alert, 우선 처리 큐, 종합 위험지수 |
+| ![개인 대시보드](docs/screens/02_staff_dashboard.png) | **개인 대시보드**<br>내 업무와 처리 흐름 |
+| ![Alert 목록](docs/screens/07_alert_board.png) | **Alert 목록**<br>처리 전, 중, 완료 |
+| ![Alert 개요](docs/screens/08_alert_overview.png) | **Alert 개요**<br>AI 요약, 모델 점수, 룰 적중 |
+| ![Alert 그래프](docs/screens/09_alert_graph_gather_scatter.png) | **자금 흐름 그래프**<br>가로 홉, 세로 시간 순서 |
+| ![관련 Alert](docs/screens/10_alert_related.png) | **연관 Alert 후보**<br>계좌를 공유하는 Alert |
+| ![Episode 개요](docs/screens/12_episode_overview.png) | **Episode**<br>Alert 2건을 묶음 |
+| ![Episode 그래프](docs/screens/13_episode_graph.png) | **Episode 그래프**<br>공유 계좌 표시 |
+| ![판정](docs/screens/14_episode_judgment.png) | **판정**<br>정상 또는 의심 |
+| ![AI 보고서](docs/screens/16_ai_report.png) | **AI 분석 보고서**<br>문장마다 근거 번호 |
+| ![거래 탐색](docs/screens/06_ledger.png) | **거래 탐색**<br>소유주, 계좌, 거래 |
+| ![룰엔진](docs/screens/03_rules.png) | **룰엔진**<br>(팀원 담당) |
+
+<br>
 
 ## 7. 코드 지도
-
-`backend` 폴더에 제가 작성한 백엔드 코드를 팀 저장소와 같은 구조로 담았습니다.
 
 ```
 backend/
 ├── api-server/
-│   ├── src/main/java/.../api/   Spring API 서버
-│   ├── src/main/resources/db/   초기 스키마 한 파일
-│   ├── worker/                  Python 분석 워커 (단계 순서대로 폴더)
-│   ├── demo/                    시연 조작 도구
-│   ├── API.md, ERD.md           API 계약과 DB 구조
-└── inference-server/            추론 서버의 서빙 부분
+│   ├── src/        Spring API 서버, 초기 스키마
+│   ├── worker/     Python 분석 워커 (단계 순서대로)
+│   └── demo/       시연 조작 도구
+└── inference-server/   추론 서버의 서빙 부분
 ```
 
-| 경로 | 하는 일 | 관련 사건 |
+| 경로 | 하는 일 | 사건 |
 |---|---|---|
-| `api-server/src/.../api/ingest/` | 업로드 URL 발급, 완료 통지, 원장 적재 | 3, 19, 29-1 |
-| `api-server/src/.../api/analysis/` | 일별 분석 작업 제어 (단계 진행, 실행 소유권, 재시도, 재개) | 14, 14-1 |
-| `api-server/src/.../api/analysis/freeze/AlertInputSnapshot.java` | 분석 입력 고정 | 13, 13-1, 18 |
-| `api-server/src/.../api/analysis/publish/AlertPublisher.java` | 점수와 Alert를 한 트랜잭션으로 공개 | 13 |
-| `api-server/src/.../api/review/` | 조사 API (board, Alert, Episode, 판정, 원장 조회) | 20, 21, 23 |
-| `api-server/src/.../api/dashboard/` | 대시보드 집계와 조회 분리 | 4-2, 18 |
-| `api-server/src/.../api/ai/` | 사실 목록 계산, AI 요약과 보고서 | 24 |
-| `api-server/src/.../api/demo/` | 업무 시계, 초기화 | 12, 25 |
-| `api-server/src/.../api/common/BusinessTime.java` | 업무 시계 | 12 |
-| `api-server/worker/analysis_entry.py` | 워커 단계표 | 14 |
-| `api-server/worker/ingest/` | 원장 CSV 검사와 적재, 엔티티 유형과 국가 저장 | 14, 19 |
-| `api-server/worker/features/` | 모델 입력 재료 (바뀐 거래만) | 15, 18 |
-| `api-server/worker/inference/` | 추론 요청, 상태 확인, 재개 | 14-1 |
-| `api-server/worker/scores/` | 결과 수집과 검증 | 14-1 |
-| `api-server/worker/alerts/block_graph.py` | Alert 생성기 묶기 규칙 | 5, 6 |
-| `api-server/worker/alerts/seed_promotion.py` | 모델이 놓친 연결 거래로 씨앗 보강 | 8 |
-| `api-server/worker/alerts/alert_scope.py` | 60일 읽기 범위 | 5 |
-| `api-server/worker/alerts/alert_lifecycle.py` | 기존 Alert와 맞추기, 후속 Alert, 병합 | 5, 20 |
-| `api-server/worker/alert_types/` | Alert 유형 판정과 편집 뒤 재판정 | 10 |
-| `api-server/worker/models/` | 모델 폴더와 등록표 (모델 하나 = 폴더 하나) | 11, 14 |
-| `api-server/worker/common/run_fence.py` | 실행 소유권 확인 | 14 |
-| `inference-server/inference_worker/replica.py` | 추론 서버의 원장 사본 | 15 |
-| `inference-server/inference_worker/inference_service.py` | 요청 접수, 상태 저장, 취소, 재개 | 14-1 |
-| `inference-server/MODEL_CONTRACT.md` | 백엔드와 추론 서버 사이 계약 | 11 |
+| `api/ingest/` | 업로드, 원장 적재 | 3, 19 |
+| `api/analysis/` | 일별 분석 작업 제어 | 14 |
+| `api/analysis/freeze/` | **분석 입력 고정** | 13, 18 |
+| `api/review/` | 조사 API (board, Alert, Episode) | 20, 21 |
+| `api/dashboard/` | 집계와 조회 분리 | 4-2 |
+| `api/ai/` | 사실 목록, AI 요약과 보고서 | 24 |
+| `worker/alerts/` | **Alert 생성기** | 5 ~ 9 |
+| `worker/alert_types/` | Alert 유형 판정 | 10 |
+| `worker/models/` | 모델 폴더와 등록표 | 11 |
+| `worker/features/` | 모델 입력 재료 | 15, 18 |
+| `worker/inference/` | 추론 요청, 재개 | 14-1 |
+| `inference-server/inference_worker/` | 원장 사본, 요청 관리 | 14-1, 15 |
 
-**제거된 설계**: 은행별 보고 매칭과 거래 통합(INTEGRATE) 단계는 [사건 19](docs/story/03_throughput.md#사건-19-데이터-전체로-키우기-11-25--11-27)에서 원장 직접 적재로 바꾸며 지웠습니다. 1 ~ 3부에 나오는 "거래 통합", "보고 본문 읽기"는 그 이전 구조입니다.
+<sub>`api/` = `api-server/src/main/java/com/moneylaundry/api/`, `worker/` = `api-server/worker/`</sub>
 
-**포함하지 않은 것**
-- 키, 접속 정보, 환경 설정 파일, 서버 주소, 데이터 파일. 주소와 시연용 비밀번호는 자리표시 값으로 바꿨습니다.
-- 팀원이 작성한 모델 코드와 가중치, 룰엔진, 화면 코드, 인프라 배포 코드.
+> [!WARNING]
+> **이 저장소만으로는 실행되지 않습니다.**<br>
+> 설정 파일과 팀원 코드(모델, 룰엔진, 화면, 인프라)를 뺐습니다.
 
-**팀원 줄이 일부 섞인 파일**: `LedgerQueryService.java`, `CaseSummary.java`, `alert_pipeline.py`, `LedgerFilterTests`, `API.md`의 룰 절(룰 엔진 담당 팀원), 추론 서버 인증서 검증 관련 몇 줄(`PythonAnalysisExecutor.java`, `model_publication.py`, 인프라 담당 팀원).
+<details>
+<summary><b>제거된 설계, 팀원 줄이 섞인 파일</b></summary>
 
-설정 파일과 팀원 코드가 빠져 있어 이 저장소만으로는 실행되지 않습니다. 동작은 위 시연 영상과 화면으로 확인할 수 있고, 전체 코드는 요청 시 열람할 수 있습니다.
+- **제거된 설계**: 은행별 보고 매칭과 거래 통합 단계는 사건 19에서 원장 직접 적재로 바꾸며 지웠습니다.
+- **팀원 줄이 일부 섞인 파일**
+  - 룰 엔진 담당 팀원: `LedgerQueryService.java`, `CaseSummary.java`, `alert_pipeline.py`, `LedgerFilterTests`, `API.md` 룰 절
+  - 인프라 담당 팀원: `PythonAnalysisExecutor.java`, `model_publication.py`의 인증서 검증 몇 줄
+- 키, 주소, 데이터 파일은 넣지 않았고, 시연용 값은 자리표시로 바꿨습니다.
+
+</details>
+
+<br>
 
 ## 8. 아키텍처
 
 ```mermaid
 flowchart LR
-    user[조사자 브라우저]
-    admin[관리자 조작 도구]
-
-    subgraph aws[AWS]
-        subgraph pub[퍼블릭]
-            front[프론트 EC2<br/>Nginx + 웹 화면]
-        end
-        subgraph pri[프라이빗]
-            api[백엔드 EC2<br/>Nginx + Spring API + Python 워커]
-            rds[(RDS PostgreSQL)]
-        end
-        s3[(S3<br/>원장 파일, 추론 입출력)]
-    end
-
-    subgraph gpu[네이버 클라우드 GPU 서버]
-        inf[추론 서버<br/>이진 모델, Alert 유형 모델]
-    end
-
-    claude[Claude API]
-
-    user --> front
-    front -->|/api/ 요청만 전달| api
-    admin -->|업로드 URL 발급, 완료 통지| front
-    admin -->|서명 URL로 직접 PUT| s3
-    api --> rds
-    api --> s3
-    api -->|HTTPS + 토큰<br/>요청, 상태 확인, 취소| inf
-    inf -->|서명 URL로 읽기, 쓰기| s3
-    api -->|AI 요약, 보고서| claude
+    user[조사자] --> front["프론트 EC2<br/>Nginx + 화면"]
+    front -->|/api/ 만| api["백엔드 EC2<br/>Spring + Python 워커"]
+    api --> rds[(RDS PostgreSQL)]
+    api --> s3[(S3)]
+    api -->|요청, 상태, 취소| inf["추론 서버<br/>네이버 클라우드 GPU"]
+    inf -->|서명 URL| s3
+    api -->|요약, 보고서| claude[Claude API]
 ```
 
-- 프론트 EC2만 외부에 열려 있고, 백엔드 EC2와 RDS는 내부에서만 접근합니다.
-- 추론 서버는 DB에 접속하지 않습니다. 입력과 결과는 S3 서명 URL로만 주고받습니다.
-- 추론 서버는 처음에 KubeSphere 파드에서 실행했고, 이후 네이버 클라우드 GPU 서버로 옮겼습니다. 개발과 운영은 같은 서버에서 프로세스와 설정을 나눠 실행합니다.
-- 접속 정보, 토큰, API 키는 저장소에 두지 않고 AWS Parameter Store에서 배포 시점에 읽습니다.
-- 인프라 구성과 CI/CD는 인프라 담당 팀원이 만들었습니다.
+- 외부에 열린 것은 **프론트 EC2뿐**
+- 추론 서버는 **DB에 접속하지 않음** (S3 서명 URL로만)
+- 비밀 값은 저장소 밖, 배포 시점에 읽음
+- 인프라 구성과 CI/CD는 **인프라 담당 팀원**
 
-### API 구분
+<details>
+<summary><b>API 구분</b></summary>
 
-| 구분 | 경로 | 용도 |
-|---|---|---|
-| 원장 수집 | `/api/v1/ledger-uploads` | 업로드 URL 발급, 완료 통지, 적재 상태 |
-| 분석 작업 | `/api/v1/batch-jobs/...` | 일별 분석 상태 조회, 실패 작업 재개 |
-| 조사 | `/api/v1/review/...`, `/api/v1/alerts` | Alert, Episode, 판정, 거래 빼기와 옮기기, 업무 요청 |
-| 대시보드 | `/api/v1/dashboard/...` | 집계 조회 |
-| AI | `/api/v1/ai-summary/...`, `/api/v1/ai-reports/...` | 대시보드와 Alert 요약, 판정별 분석 보고서 |
-| 룰엔진 (팀원 담당) | `/api/v1/rules`, `/api/v1/rule-backtests` | 룰 관리, 백테스트 |
-| 시연 제어 | `/api/v1/demo/...` | 업무 시계, 초기화 (개발 환경 전용) |
-| 추론 | `/api/v1/inference-requests/{id}/rounds/{n}` | 추론 서버 쪽 API. 요청, 상태 확인, 취소 |
-
-### 기술
-
-| 영역 | 사용 기술 |
+| 구분 | 경로 |
 |---|---|
-| API 서버 | Java 21, Spring Boot 4, Spring Security, Flyway, springdoc |
+| 원장 수집 | `/api/v1/ledger-uploads` |
+| 분석 작업 | `/api/v1/batch-jobs/...` |
+| 조사 | `/api/v1/review/...`, `/api/v1/alerts` |
+| 대시보드 | `/api/v1/dashboard/...` |
+| AI | `/api/v1/ai-summary/...`, `/api/v1/ai-reports/...` |
+| 룰엔진 (팀원) | `/api/v1/rules`, `/api/v1/rule-backtests` |
+| 시연 제어 | `/api/v1/demo/...` |
+| 추론 서버 | `/api/v1/inference-requests/{id}/rounds/{n}` |
+
+</details>
+
+<details>
+<summary><b>기술</b></summary>
+
+| 영역 | 기술 |
+|---|---|
+| API 서버 | Java 21, Spring Boot 4, Spring Security, Flyway |
 | 워커, 추론 서버 | Python 3.13, psycopg, pyarrow, httpx, boto3 |
-| AI 요약, 보고서 | Anthropic Claude API (Java SDK) |
-| DB | PostgreSQL 17 (역할별 스키마 분리, 분석 전용 계정) |
-| 테스트 | JUnit, Testcontainers(PostgreSQL), unittest |
+| AI | Anthropic Claude API (Java SDK) |
+| DB | PostgreSQL 17 |
+| 테스트 | JUnit, Testcontainers, unittest |
 | 인프라 | AWS EC2, RDS, S3, ECR, Parameter Store, Nginx, Docker Compose, GitHub Actions |
-| 프론트 (팀원 담당) | React, TypeScript, Vite |
+| 프론트 (팀원) | React, TypeScript, Vite |
+
+</details>
+
+<br>
 
 ## 9. 내 역할
 
-- API 서버: 원장 수집과 적재, 일별 분석 작업 제어, 조사와 대시보드 API, DB 스키마
-- Python 워커: 모델 입력 준비, 추론 요청과 결과 수집, 점수 저장, Alert 구성, Alert 유형 판정 요청과 편집 뒤 재판정
-- Alert 생성기: 설계, 구현, 평가
-- 추론 서버의 서빙 부분: 요청 접수와 상태 저장, 취소, 모델 실행 프로세스 관리, 원장 사본 관리
-- 모델 연결: 모델 팀이 만든 이진 모델과 Alert 유형 모델을 추론 서버 계약에 맞춰 연결하고 교체
-- AI 기능: 종합 위험지수와 요약, Alert와 Episode 요약, 의심 판정별 분석 보고서
-- 성능: 개발 서버 처리 시간 측정과 개선, 화면 조회 시간 개선
-- 통합 검증: 시연 조작 도구로 원장 전송부터 Alert 공개까지 반복 실행, 사용성 검수
+| 영역 | 한 일 |
+|---|---|
+| **API 서버** | 원장 수집, 분석 작업 제어, 조사와 대시보드 API, DB 스키마 |
+| **Python 워커** | 모델 입력, 추론 요청, 점수 저장, **Alert 구성**, 유형 판정 |
+| **추론 서버** | 요청 관리, 취소, 원장 사본 |
+| **모델 연결** | 모델 팀 모델을 계약에 맞춰 연결하고 교체 |
+| **AI 기능** | 종합 위험지수, 요약, 분석 보고서 |
+| **성능, 검증** | 처리 시간 개선, 반복 통합 검증, 사용성 검수 |
 
-팀원 담당: 모델 설계와 학습(모델 팀), 룰엔진, 프론트 화면 설계와 UI, AWS 인프라 구성과 CI/CD, 네이버 서버 세팅.
-
-## 10. 설계에서 신경 쓴 점
-
-- 같은 날짜 분석은 한 번만 실행됩니다. 실패하면 실패한 단계부터 이어서 실행합니다.
-- 분석 입력을 실행마다 고정해, 재시도해도 같은 거래와 같은 값으로 계산합니다.
-- 하루 처리 시간이 누적량이 아니라 그날 거래량에 비례하도록, 커지는 표는 바뀐 거래의 기본키로만 읽습니다.
-- 원문 계좌번호와 이름은 암호화해 별도 스키마에 두고, 분석 계정은 가명 식별값만 읽습니다. 정답 라벨도 분석 계정이 읽을 수 없는 스키마에 둡니다.
-- 모델을 바꿔도 백엔드와 추론 서버가 주고받는 형식은 그대로입니다. 의심 판정 기준값은 모델 설정 한 곳에만 둡니다.
-- AI 요약과 보고서는 서버가 만든 사실 목록만 Claude에 주고, 문장마다 근거 사실 번호를 붙여 다시 검사합니다.
-
-## 11. 아직 끝나지 않은 것
-
-- 3세대 이진 모델은 연결과 검증까지 했고, 이전 기록과 같은 조건의 성능 비교는 하지 못했습니다.
-- 코드 전체 점검에서 찾은 44건은 수정하지 않았습니다(사건 29).
-- board 응답의 동작 뒤 부분 갱신은 dev에서 확인하지 못했고, board 서버 쿼리 개선은 시작하지 않았습니다.
-- 처리 흐름 차트의 "보고" 열은 업무별 보고서 데이터가 없어 비어 있습니다.
-- AI 분석 보고서의 Word 내보내기와 편집은 구현하지 않았습니다.
-- 원장 업로드는 관리자 조작 도구로만 합니다. 금융기관 직원용 업로드 화면과 실제 기관 인증은 범위 밖입니다.
-- 운영 환경의 분석은 시연 모드로만 동작합니다.
+<sub>팀원 담당: 모델 설계와 학습, 룰엔진, 화면 설계와 UI, 인프라와 CI/CD</sub>
